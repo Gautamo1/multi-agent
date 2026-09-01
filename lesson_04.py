@@ -16,10 +16,24 @@ load_dotenv()
 
 
 llm = ChatOllama(
-    model="qwen3:4b",
+    model="https://huggingface.co/unsloth/GLM-4.5-Air-GGUF",
     temperature=0,
-    num_ctx=4096
+    num_ctx=32768
 )
+
+class ManagerDecision(BaseModel):
+    next_agent: Literal[
+        "researcher",
+        "writer",
+        "reviewer",
+        "editor",
+        "finish"
+    ]
+    reason: str
+
+manager_llm = llm.with_structured_output(ManagerDecision)
+
+
 
 @tool
 def search_web(query: str) -> str:
@@ -125,6 +139,70 @@ class ResearchResult(BaseModel):
     facts: list[ResearchFact]
 
 research_parser = llm.with_structured_output(ResearchResult)
+
+def manager(state: State):
+    print("Manager is running...")
+
+    response = manager_llm.invoke([
+        {
+            "role": "system",
+            "content": """
+            You are the manager of a multi-agent article-writing system.
+
+            Available agents:
+
+            researcher:
+            Research the topic and gather information.
+
+            writer:
+            Write an article using the available research.
+
+            reviewer:
+            Evaluate the article.
+
+            editor:
+            Revise the article using reviewer feedback.
+
+            finish:
+            End the workflow when the article is approved.
+
+            Examine the current workflow state and decide which agent
+            should work next.
+
+            RULES:
+            Never select editor if revision_count is 3 or greater.
+            If the maximum revision count has been reached, select finish.
+            """
+        },
+        {
+            "role": "user",
+            "content": f"""
+            Current workflow state:
+
+            Topic:
+            {state["topic"]}
+
+            Research:
+            {state["research"]}
+
+            Article:
+            {state["article"]}
+
+            Quality:
+            {state["quality"]}
+
+            Feedback:
+            {state["feedback"]}
+
+            Revision count:
+            {state["revision_counter"]}
+            """
+        }
+    ])
+
+    print("Manager decision:", response)
+
+    return response
 
 def researcher(state: State):
     print("Researcher Agent running...")
@@ -232,7 +310,7 @@ def researcher(state: State):
         for fact in parsed_research.facts
     )
     return {
-        "research": research
+        "research": formatted_research
     }
 
 def writer(state: State):
@@ -285,7 +363,7 @@ def editor(state: State):
         "messages": [
             {
                 "role": "system",
-                "content": """
+                "content": f"""
                 You are an expert editor with deep subject matter knowledge.
 
                 REVISION INSTRUCTIONS:
@@ -383,19 +461,36 @@ def decide_next_step(state: State):
 
     return "editor"
 
+def manager_router(state: State):
+    decision = manager(state)
+
+    return decision.next_agent
+
 # This graph uses the State structure we defined.
 graph_builder = StateGraph(State)
 
+graph_builder.add_node("manager", manager)
 graph_builder.add_node("researcher", researcher)
 graph_builder.add_node("writer", writer)
 graph_builder.add_node("reviewer", reviewer)
 graph_builder.add_node("editor", editor)
 
-graph_builder.add_edge(START, "researcher")
-graph_builder.add_edge("researcher", "writer")
-graph_builder.add_edge("writer", "reviewer")
-graph_builder.add_conditional_edges("reviewer", decide_next_step)
-graph_builder.add_edge("editor", "reviewer")
+
+graph_builder.add_edge(START, "manager")
+graph_builder.add_edge("researcher", "manager")
+graph_builder.add_edge("writer", "manager")
+graph_builder.add_edge("editor", "manager")
+graph_builder.add_conditional_edges(
+    "manager",
+    manager_router,
+    {
+        "researcher": "researcher",
+        "writer": "writer",
+        "reviewer": "reviewer",
+        "editor": "editor",
+        "finish": END
+    }
+)
 
 graph = graph_builder.compile()
 
@@ -415,5 +510,4 @@ result = graph.invoke({
 # print(result['quality'])
 # print(result['feedback'])
 # print(result['revision_counter'])
-print(result['research'])
-
+# print(result['research'])
