@@ -40,7 +40,7 @@ Do not select an agent whose required input is missing.
 
 If the article has been approved (quality = "good"), select finish.
 
-If the maximum revision count has been reached (revision_counter >= 3), select finish.
+If the maximum revision count has been reached (revision_counter >= {max_revisions}), select finish.
 
 WORKFLOW SEQUENCE:
 1. Start: researcher (gather facts about topic)
@@ -51,10 +51,10 @@ WORKFLOW SEQUENCE:
 6. Repeat edit→review cycle until quality is good or max revisions reached
 
 RULES:
-- Never select editor if revision_count >= 3
+- Never select editor if revision_count >= {max_revisions}
 - Never send work to an agent without required inputs
 - Always move to reviewer after article is written
-- Always move to finish if quality = "good" or revision_count >= 3
+- Always move to finish if quality = "good" or revision_count >= {max_revisions}
 - IMPORTANT: If the last agent was "editor", MUST select "reviewer" next
 - Never select "editor" immediately after "editor" - always review first
 """

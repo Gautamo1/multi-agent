@@ -1,504 +1,178 @@
-# Article Generator - Multi-Agent System
+# Article Generator — Multi-Agent System
 
-A multi-agent system for researching, writing, reviewing, and improving articles using LangChain and LangGraph.
+A multi-agent editorial workflow built with **LangGraph**, **LangChain** and **Ollama**: a manager routes work between a researcher (Serper web search + page fetching), a writer, a strict reviewer and an editor until the article is approved or the revision cap is reached.
 
-## Project Structure
+> New in Phase 2: valid local Ollama configuration, enforced `MAX_REVISIONS`, reviewer return edge, package-relative imports, tolerant tools with timeouts, 68 mocked unit tests and CI. See the [root README](../README.md) for the quick start and verification status. A live Ollama/Serper run was **not** verified in the remediation environment.
+
+---
+
+## Project structure
 
 ```text
 article_generator/
-├── __init__.py
-├── config.py              # LLM configuration and project settings
-├── models.py              # Pydantic models and state definitions
-├── tools.py               # Web search and page fetching tools
-├── prompts.py             # Prompts used by the agents
-├── logging_utils.py       # Logging helpers
-├── graph.py               # LangGraph workflow
-├── lesson_04.py           # Main entry point
+├── __init__.py        # Exports graph + State (importable from repo root)
+├── __main__.py        # `python -m article_generator`
+├── config.py          # Env-driven ChatOllama / structured LLMs / constants
+├── models.py          # Pydantic models (ManagerDecision, Review, ResearchResult) + State
+├── tools.py           # search_web (Serper) and fetch_page (BeautifulSoup)
+├── prompts.py         # Prompt templates for all agents
+├── logging_utils.py   # Console logging helpers
+├── graph.py           # Routing safeguards + graph builder + initial_state
+├── lesson_04.py       # Interactive entry point (`main`)
 └── agents/
-    ├── __init__.py
-    ├── manager.py         # Decides which agent should run next
-    ├── researcher.py      # Collects information and sources
-    ├── writer.py          # Writes the article
-    ├── editor.py          # Revises the article
-    └── reviewer.py        # Reviews the article
+    ├── manager.py     # Decides which agent runs next
+    ├── researcher.py  # Collects facts with web tools
+    ├── writer.py      # Writes the article from research
+    ├── reviewer.py    # Rates quality good/poor with feedback
+    └── editor.py      # Revises using feedback; increments revision_counter
 ```
 
-## How the Workflow Works
+Tests live in `../tests/`; the optional streaming experiment is in `../examples/experiment.py`.
 
-The system uses several agents, with the manager controlling the order in which they run.
+---
+
+## How the workflow works
 
 ```text
 START
   |
   v
-MANAGER
-  |
-  +-- RESEARCHER  (topic exists and no research is available)
-  |
-  +-- WRITER      (research exists and no article has been written)
-  |
-  +-- REVIEWER    (article exists and has not been reviewed)
-  |
-  +-- EDITOR      (article has poor quality and reviewer feedback exists)
-  |
-  +-- FINISH      (quality is good or revision limit is reached)
+MANAGER ──▶ researcher ──┐
+   │      ├▶ writer ─────┤
+   │      ├▶ reviewer ───┤
+   │      ├▶ editor ─────┤
+   │      └▶ END         │
+   └─────────────────────┘   (every worker returns to manager)
 ```
 
-The basic flow is:
+1. **researcher** gathers sources with `search_web`/`fetch_page`, then extracts structured facts (fact, source, URL).
+2. **writer** drafts the article from the research.
+3. **reviewer** evaluates quality and returns `Review(quality, feedback)`; quality is `"good"` or `"poor"`.
+4. If quality is `"poor"`, the **manager** routes to **editor**, which revises using the feedback and increments `revision_counter`.
+5. After every editor pass the reviewer runs next (enforced by the router), regardless of what the model asked for.
+6. The run ends when quality is `"good"`, the manager chooses `"finish"`, or `revision_counter >= MAX_REVISIONS` after a final review.
 
-1. The researcher collects information about the topic.
-2. The writer uses that research to create an article.
-3. The reviewer checks the article and gives it a quality rating.
-4. If the article needs work, the editor revises it using the review feedback.
-5. The revised article is sent back to the reviewer.
-6. The process continues until the article is approved or the revision limit is reached.
+### Routing safeguards (`graph.py`)
 
-One important rule is that an article must be reviewed after every editor pass. The manager cannot send the article directly from the editor back to the editor.
+- `last_agent == "editor"` → always `"reviewer"` (if an article exists), so the editor can never run twice in a row and each revision is evaluated, even the last allowed one.
+- `revision_counter >= config.MAX_REVISIONS` → `END` (checked after the final review; the constant is read at call time).
+- `manager_decision is None` or `next_agent == "finish"` or unknown → `END`.
+- Missing inputs are rejected: editor needs poor quality + feedback + article; reviewer/writer need article/research respectively; writer does not overwrite an existing article (routed to reviewer); researcher is skipped if research exists.
+- LangGraph recursion limit: `4 * MAX_REVISIONS + 10` (set in `lesson_04.main`).
 
-## Main Features
+---
 
-### Separate Agents
+## Configuration
 
-Each part of the process has its own agent. This makes the code easier to maintain and also makes individual agents easier to reuse or replace.
+Settings come from environment variables (`.env` is optional and gitignored):
 
-### Stored Manager Decisions
+| Variable | Default | Notes |
+|---|---|---|
+| `OLLAMA_MODEL` | `qwen3:8b` | Must be a local Ollama model name (pull with `ollama pull qwen3:8b`). Passing an `http(s)://` URL raises `ValueError`. |
+| `OLLAMA_BASE_URL` | Ollama local default | Optional remote Ollama server URL. |
+| `MAX_REVISIONS` | `3` | Positive integer; invalid values fall back to 3. |
+| `SERPER_API_KEY` | – | Required for `search_web`; missing key produces `"Error: SERPER_API_KEY is not configured."` |
 
-The manager's decision is stored in the graph state. This prevents the same decision from being calculated and executed more than once during a workflow cycle.
+Constants in `config.py`: `MAX_SEARCH_RESULTS = 5` (top organic results) and `MAX_RESEARCH_WORDS = 12000` (character cap applied to fetched page text). The manager prompt contains `{max_revisions}`, filled from `config.MAX_REVISIONS` each call.
 
-### Revision Limit
+---
 
-The workflow has a hard revision limit. By default, the editor can run a maximum of three times. This prevents the graph from getting stuck in an endless review and editing loop.
+## Running the project
 
-### Structured Output
+From the repository root:
 
-Pydantic models are used for things such as manager decisions, reviews, and research facts. This keeps the data returned by the LLMs in a predictable format.
+```bash
+pip install -r requirements.txt
+cp .env.example .env    # add SERPER_API_KEY, optionally OLLAMA_MODEL / MAX_REVISIONS
+ollama pull qwen3:8b
+ollama serve            # in another terminal if not already running
 
-### Centralized Prompts
+python -m article_generator
+# or
+python -m article_generator.lesson_04
+```
 
-All agent prompts are kept in `prompts.py`. This makes it easier to change the behavior of an agent without having to search through multiple files.
-
-### Web Research
-
-The researcher can use search and page-fetching tools to collect information and sources for the article.
-
-### Input Checks
-
-Agents only run when the information they need is available. For example, the writer should not run before research has been collected.
-
-### Logging
-
-All agents use the same logging functions so that the workflow is easier to follow while the program is running.
-
-## Example Output
-
-A typical run might look like this:
+The program asks for a topic, runs the graph and prints:
 
 ```text
-=== Article Generator System ===
-
-Enter the topic of the article: Climate change effects
-
-Generating article about: Climate change effects
-
---------------------------------------------------
-
-[MANAGER]
-    Decision: researcher
-    Reason: No research exists yet, must gather facts
-
-[RESEARCHER]
-
-[MANAGER]
-    Decision: writer
-    Reason: Research is complete, so the article can be written
-
-[WRITER]
-
-[MANAGER]
-    Decision: reviewer
-    Reason: The article has been written and needs to be reviewed
-
-[REVIEWER]
-
-[MANAGER]
-    Decision: finish
-    Reason: Article quality is good
-
---------------------------------------------------
-
 === Results ===
 
+Model: qwen3:8b
 Final Quality: good
 Total Revisions: 0
 
 === Article ===
-
-Climate change affects global temperatures...
+...
 ```
 
-## Configuration
+(The old instructions `pip install -r ../requirement.txt` and `cd article_generator && python lesson_04.py` are obsolete: imports are now package-relative, `requirement.txt` was converted to UTF-8 `requirements.txt`, and the duplicate root lesson scripts were removed.)
 
-Most of the basic settings can be changed in `config.py`.
+---
 
-For example:
+## State and data models
 
-```python
-MAX_REVISIONS = 3
-MAX_RESEARCH_WORDS = 12000
-MAX_SEARCH_RESULTS = 5
-```
+`State` (`TypedDict`): `topic`, `research`, `article`, `quality`, `feedback`, `revision_counter`, `manager_decision`, `last_agent`. `graph.initial_state(topic)` returns all keys initialized.
 
-The configuration file is also where the LLM and other project settings can be adjusted.
+| Model | Fields |
+|---|---|
+| `ManagerDecision` | `next_agent`: `researcher` \| `writer` \| `reviewer` \| `editor` \| `finish`; `reason: str` |
+| `Review` | `quality`: `good` \| `poor`; `feedback: str` |
+| `ResearchFact` | `fact: str`, `source: str`, `url: str` |
+| `ResearchResult` | `facts: list[ResearchFact]` |
 
-If web search is being used, make sure the required API key is available in the `.env` file.
+---
 
-For example:
+## Tools
 
-```text
-SERPER_API_KEY=your_api_key
-```
+- **`search_web(query)`** — `POST https://google.serper.dev/search` with `X-API-KEY`, 10 s timeout, returns up to `MAX_SEARCH_RESULTS` formatted result blocks. Request/network/JSON failures return a short `"Error: ..."` string; the key and raw exception text are not echoed.
+- **`fetch_page(url)`** — only `http`/`https` URLs; `GET` with a 10 s timeout and a browser-like User-Agent; removes `script`/`style`/`nav`/`footer`; collapses whitespace; truncates to `MAX_RESEARCH_WORDS` characters; errors return `"Error fetching page: <Type>"`.
+- These tools are research aids for local use; `fetch_page` has no SSRF allowlist/private-IP blocking. Do not expose it to untrusted callers.
 
-## State and Data Models
+---
 
-The workflow state is defined using a `TypedDict`.
+## Prompt templates
 
-The main fields are:
+All prompts live in `prompts.py`:
 
-* `topic` - The topic the article should be about.
-* `research` - Research collected by the researcher.
-* `article` - The current article draft.
-* `quality` - The review result, either `"good"` or `"poor"`.
-* `feedback` - Feedback from the reviewer.
-* `revision_counter` - Number of times the editor has revised the article.
-* `manager_decision` - The manager's current routing decision.
-* `last_agent` - The agent that ran most recently.
+- `MANAGER_SYSTEM_PROMPT` (uses `{max_revisions}`)
+- `RESEARCHER_SYSTEM_PROMPT` (uses `{time_str}`, `{day_of_week}`)
+- `WRITER_SYSTEM_PROMPT`
+- `REVIEWER_SYSTEM_PROMPT`
+- `EDITOR_SYSTEM_PROMPT` (uses `{feedback}`)
+- `RESEARCH_PARSER_PROMPT`
 
-### ManagerDecision
+Edit these to tune research quality, article structure, review strictness or revision behavior.
 
-The manager returns a structured decision containing:
-
-* `next_agent` - The agent that should run next.
-* `reason` - The reason for choosing that agent.
-
-Possible values for `next_agent` are:
-
-```text
-researcher
-writer
-reviewer
-editor
-finish
-```
-
-### Review
-
-The reviewer returns:
-
-* `quality` - Either `"good"` or `"poor"`.
-* `feedback` - A short explanation of what needs to be improved.
-
-The feedback is limited to 25 words.
-
-### ResearchFact
-
-Each research result contains:
-
-* `fact` - The information found during research.
-* `source` - The name of the source.
-* `url` - The source URL.
-
-## Workflow Safeguards
-
-There are several checks in place to keep the workflow predictable.
-
-### Revision Limit
-
-If:
-
-```python
-revision_counter >= 3
-```
-
-the workflow stops.
-
-### Good Quality
-
-If the reviewer marks the article as `"good"`, there is no reason to edit it again, so the workflow finishes.
-
-### State Validation
-
-Before choosing an agent, the manager checks the current state. This prevents agents from being called without the information they need.
-
-### No Duplicate Manager Decisions
-
-The manager's decision is stored in the state rather than being recalculated unnecessarily.
-
-### Editor to Reviewer
-
-After the editor finishes a revision, the next step must always be the reviewer.
-
-This is important because the revised article needs to be checked before another revision is allowed.
-
-### No Editor-to-Editor Loop
-
-The manager never sends the workflow directly from the editor back to the editor.
-
-The correct sequence is:
-
-```text
-EDITOR -> MANAGER -> REVIEWER -> MANAGER
-```
-
-If the reviewer still finds problems, the manager can then send the article to the editor again.
+---
 
 ## Logging
 
-The project has a few helper functions in `logging_utils.py` for keeping the terminal output consistent.
+`logging_utils.py` provides `log_agent(name)`, `log_manager_decision(decision)` and `log_tool_usage(tool_call)`; all agents use them for consistent console output.
 
-### `log_agent(agent: str)`
+---
 
-Prints the name of the agent that is currently running.
-
-```python
-from logging_utils import log_agent
-
-log_agent("manager")
-```
-
-Output:
-
-```text
-[MANAGER]
-```
-
-### `log_manager_decision(decision)`
-
-Prints the manager's decision and the reason behind it.
-
-```python
-from logging_utils import log_manager_decision
-
-log_manager_decision(decision)
-```
-
-Example:
-
-```text
-Decision: researcher
-Reason: No research exists yet, must gather facts
-```
-
-### `log_tool_usage(tool_call)`
-
-Logs a tool call made during the workflow.
-
-```python
-from logging_utils import log_tool_usage
-
-log_tool_usage(tool_call)
-```
-
-Example output:
-
-```text
-Tool: search_web
-Args: {"query": "climate change effects"}
-```
-
-## Adding a New Agent
-
-If you want to add another agent, create a new file inside the `agents` directory.
-
-For example:
-
-```python
-def your_agent(state: State) -> dict:
-    """Process the current workflow state."""
-    print("Your agent is running...")
-
-    # Agent logic goes here
-
-    return {"key": "value"}
-```
-
-Then register the agent in `graph.py`:
-
-```python
-graph_builder.add_node("your_agent", your_agent)
-```
-
-You will also need to update the manager's prompt in `prompts.py` so it knows when the new agent should be used.
-
-## Changing Agent Prompts
-
-The prompts for all agents are kept in `prompts.py`.
-
-The main prompts are:
-
-```text
-MANAGER_SYSTEM_PROMPT
-RESEARCHER_SYSTEM_PROMPT
-WRITER_SYSTEM_PROMPT
-REVIEWER_SYSTEM_PROMPT
-EDITOR_SYSTEM_PROMPT
-```
-
-You can change these prompts to adjust how each part of the system behaves.
-
-For example, the writer prompt can include requirements for article length, tone, structure, or formatting.
-
-## Running the Project
-
-Install the required dependencies first:
+## Testing
 
 ```bash
-pip install -r ../requirement.txt
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest
 ```
 
-Then move into the project directory:
+Result at Phase 2: **68 passed** on Python 3.12.14 without Ollama or network access. Tests cover config/env validation, graph routing and full stubbed runs (including revision caps), each agent node with fake LLMs, the tools with mocked HTTP responses, and the entry point/packaging hygiene. CI: `.github/workflows/ci.yml` (not yet executed on GitHub).
 
-```bash
-cd article_generator
-```
+---
 
-Run the application:
+## Adding a new agent
 
-```bash
-python lesson_04.py
-```
+1. Create `agents/your_agent.py` with `def your_agent(state: State) -> dict:` returning the state keys it updates.
+2. Register it in `graph.py` (`add_node`), add a return edge to `"manager"`, extend `VALID_NEXT_AGENTS` and the conditional edge mapping.
+3. Add the new name to `ManagerDecision.next_agent` in `models.py` and update `MANAGER_SYSTEM_PROMPT`, plus routing guards/tests.
 
-The program will ask for an article topic.
+---
 
-After you enter the topic, the system will:
+## Not verified / limitations
 
-1. Research the topic.
-2. Write an article based on the research.
-3. Review the article.
-4. Revise it if necessary.
-5. Review the revised version.
-6. Stop when the article is approved or the revision limit is reached.
-
-## Dependencies
-
-The project uses the following packages:
-
-```text
-langchain
-langchain-ollama
-langgraph
-pydantic
-requests
-beautifulsoup4
-python-dotenv
-```
-
-## Troubleshooting
-
-### The workflow stops after reaching the revision limit
-
-The default maximum is three revisions.
-
-If you need more attempts, increase the value in `config.py`:
-
-```python
-MAX_REVISIONS = 5
-```
-
-You can also make the review criteria less strict in `prompts.py`.
-
-### The researcher cannot find useful sources
-
-First, check that the `SERPER_API_KEY` is correctly set in `.env`.
-
-If the key is correct, try making the search instructions more specific in the researcher prompt.
-
-It can also help to adjust the search queries generated by the researcher.
-
-### Articles are too short or too long
-
-Article length is mainly controlled by the writer prompt.
-
-Update `WRITER_SYSTEM_PROMPT` in `prompts.py` with clearer requirements for the desired length and structure.
-
-You can also change how research is collected and formatted in `researcher.py`.
-
-### The manager keeps looping
-
-If the workflow does not stop correctly, check the following:
-
-* Make sure `revision_counter` increases after every editor run.
-* Make sure `last_agent` is set to `"editor"` after an edit.
-* Make sure the manager sends the workflow to the reviewer after an editor pass.
-* Check that `MAX_REVISIONS` is being enforced.
-* Make sure the manager prompt contains the editor-to-reviewer rule.
-
-The expected flow after an edit is:
-
-```text
-EDITOR
-  |
-  v
-MANAGER
-  |
-  v
-REVIEWER
-  |
-  v
-MANAGER
-```
-
-The manager can then choose `editor` again if the reviewer still marks the article as poor.
-
-## Using Logging in Custom Agents
-
-If you create another agent, use the existing logging functions so that its output follows the same format as the rest of the system.
-
-```python
-from logging_utils import log_agent, log_tool_usage
-
-def my_agent(state: State) -> dict:
-    log_agent("my_agent")
-
-    # Agent logic
-    result = do_something()
-
-    return {"key": result}
-```
-
-This keeps the terminal output consistent and makes it easier to see which agent is running at each stage.
-
-## Summary
-
-The project separates article generation into five main responsibilities:
-
-```text
-Manager
-   |
-   +-- Researcher
-   |
-   +-- Writer
-   |
-   +-- Reviewer
-   |
-   +-- Editor
-```
-
-The manager controls the workflow, while each agent focuses on one specific task.
-
-The main goal is to keep the workflow simple and predictable:
-
-```text
-Research
-   ↓
-Write
-   ↓
-Review
-   ↓
-Edit if needed
-   ↓
-Review again
-   ↓
-Finish
-```
-
-The revision limit and state checks make sure the process does not continue indefinitely, while the structured Pydantic models keep communication between the agents consistent.
+- Live Ollama structured-output calls and live Serper/wikipedia/page fetches were not run (no Ollama server or keys in the remediation environment); tests use fakes.
+- End-to-end article quality and how reliably a model follows the manager prompt is unmeasured; the deterministic router enforces the hard rules.
+- No persistence, no parallel agents, no Streamlit UI in this repository, no retry/caching in tools, no license file.
+- `python examples/experiment.py` needs `pip install langchain-experimental` and a live Ollama server; untested in Phase 2.

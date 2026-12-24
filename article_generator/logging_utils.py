@@ -13,6 +13,9 @@ def log_manager_decision(decision):
 
 
 def log_tool_usage(tool_call):
-    """Log tool usage by an agent."""
-    print(f"    🔧 Tool: {tool_call['name']}")
-    print(f"       Args: {tool_call['args']}")
+    """Log tool usage by an agent (dict tool-call payload)."""
+    if not isinstance(tool_call, dict):
+        print(f"    Tool call: {tool_call}")
+        return
+    print(f"    Tool: {tool_call.get('name', 'unknown')}")
+    print(f"       Args: {tool_call.get('args', {})}")

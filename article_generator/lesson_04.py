@@ -1,45 +1,48 @@
-"""Main entry point for the article generator system."""
+"""Run the article generation workflow interactively.
 
-from graph import graph
+Usage (from the repository root)::
+
+    python -m article_generator.lesson_04
+    python -m article_generator
+"""
+
+from __future__ import annotations
+
+from . import config
+from .graph import graph, initial_state, recursion_limit
 
 
-def main():
-    """Run the article generation workflow."""
-    
-    print("=== Article Generator System ===\n")
-    
-    topic = input("Enter the topic of the article: ").strip()
-    
+def main(input_fn=input, print_fn=print) -> dict | None:
+    """Run the article generation workflow and return the final state."""
+    print_fn("=== Article Generator System ===\n")
+
+    topic = input_fn("Enter the topic of the article: ").strip()
+
     if not topic:
-        print("Error: Topic cannot be empty.")
-        return
-    
-    print(f"\nGenerating article about: {topic}\n")
-    print("-" * 50)
-    
-    # Initialize workflow state
-    initial_state = {
-        "topic": topic,
-        "research": "",
-        "article": "",
-        "quality": "",
-        "feedback": "",
-        "revision_counter": 0,
-        "manager_decision": None
-    }
-    
-    # Run the workflow
-    result = graph.invoke(initial_state)
-    
-    print("-" * 50)
-    print("\n=== Results ===\n")
-    print(f"Final Quality: {result['quality']}")
-    print(f"Total Revisions: {result['revision_counter']}")
-    print("\n=== Article ===\n")
-    print(result['article'])
-    
-    if result['feedback']:
-        print(f"\n=== Feedback ===\n{result['feedback']}")
+        print_fn("Error: Topic cannot be empty.")
+        return None
+
+    print_fn(f"\nGenerating article about: {topic}\n")
+    print_fn("-" * 50)
+
+    state = initial_state(topic)
+
+    result = graph.invoke(
+        state,
+        config={"recursion_limit": recursion_limit()},
+    )
+
+    print_fn("-" * 50)
+    print_fn("\n=== Results ===\n")
+    print_fn(f"Model: {config.OLLAMA_MODEL}")
+    print_fn(f"Final Quality: {result.get('quality', '')}")
+    print_fn(f"Total Revisions: {result.get('revision_counter', 0)}")
+    print_fn("\n=== Article ===\n")
+    print_fn(result.get("article", ""))
+
+    if result.get("feedback"):
+        print_fn(f"\n=== Feedback ===\n{result['feedback']}")
+    return result
 
 
 if __name__ == "__main__":
