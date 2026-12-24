@@ -1,4 +1,5 @@
 # multi-agent — LangGraph Article Generator
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
 A small multi-agent editorial workflow built with **LangGraph**, **LangChain** and **Ollama**. A manager agent routes work between a researcher (web search + page fetching via Serper), a writer, a strict reviewer and an editor that revises the draft until it is approved or a revision cap is reached.
 
