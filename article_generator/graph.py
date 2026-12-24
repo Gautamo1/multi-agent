@@ -27,6 +27,9 @@ def manager_router(state: State) -> str:
     - Stop when the manager produced no decision.
     - Sending work back to an agent whose required input is missing ends the
       run instead of letting an agent crash.
+    - Stop instead of re-running the reviewer (or routing writer -> reviewer)
+      when nothing changed since the last review, which previously looped
+      until LangGraph raised ``GraphRecursionError``.
     """
     if state.get("last_agent") == "editor":
         return "reviewer" if state.get("article") else END
@@ -45,6 +48,8 @@ def manager_router(state: State) -> str:
     if next_agent not in VALID_NEXT_AGENTS:
         return END
 
+    last_agent = state.get("last_agent")
+
     if next_agent == "editor":
         if (
             state.get("quality") != "poor"
@@ -52,21 +57,32 @@ def manager_router(state: State) -> str:
             or not state.get("article")
         ):
             return END
+        return "editor"
 
-    if next_agent == "reviewer" and not state.get("article"):
-        return END
+    if next_agent == "reviewer":
+        # Never run the reviewer twice in a row without an intervening edit.
+        if not state.get("article") or last_agent == "reviewer":
+            return END
+        return "reviewer"
 
-    if next_agent == "writer" and (
-        not state.get("research") or state.get("article")
-    ):
-        # Do not rewrite an article that already exists; send it for review.
-        return "reviewer" if state.get("article") else END
+    if next_agent == "writer":
+        if not state.get("research"):
+            return END
+        if state.get("article"):
+            # Do not rewrite an existing article; send it for review, unless
+            # it was just reviewed (asking for a writer again would loop).
+            if last_agent == "reviewer":
+                return END
+            return "reviewer"
+        return "writer"
 
-    if next_agent == "researcher" and state.get("research"):
-        # Research already exists; move forward instead of re-researching.
-        return "writer" if not state.get("article") else END
+    if next_agent == "researcher":
+        if state.get("research"):
+            # Research already exists; move forward instead of re-researching.
+            return "writer" if not state.get("article") else END
+        return "researcher"
 
-    return next_agent
+    return END
 
 
 def build_graph():

@@ -145,6 +145,100 @@ def test_recursion_limit_scales_with_max_revisions(monkeypatch):
     assert recursion_limit() == 26
 
 
+def test_router_stops_instead_of_re_reviewing_unchanged_article(monkeypatch):
+    monkeypatch.setattr(config, "MAX_REVISIONS", 3)
+    reviewed = _state(
+        research="facts",
+        article="draft",
+        quality="good",
+        feedback="ok",
+        last_agent="reviewer",
+        manager_decision=_decision("reviewer"),
+    )
+    # Regression: manager -> reviewer -> manager -> reviewer ... looped until
+    # LangGraph raised GraphRecursionError.
+    assert manager_router(reviewed) == END
+    asks_writer = _state(
+        research="facts",
+        article="draft",
+        quality="good",
+        feedback="ok",
+        last_agent="reviewer",
+        manager_decision=_decision("writer"),
+    )
+    assert manager_router(asks_writer) == END
+    asks_researcher = _state(
+        research="facts",
+        article="draft",
+        quality="good",
+        feedback="ok",
+        last_agent="reviewer",
+        manager_decision=_decision("researcher"),
+    )
+    assert manager_router(asks_researcher) == END
+    # A revision still gets reviewed once; then the reviewer may not repeat.
+    after_editor = _state(
+        research="facts",
+        article="revised",
+        quality="poor",
+        feedback="fix",
+        revision_counter=1,
+        last_agent="editor",
+        manager_decision=_decision("reviewer"),
+    )
+    assert manager_router(after_editor) == "reviewer"
+
+
+@pytest.mark.parametrize("stubborn_choice", ["reviewer", "writer", "researcher"])
+def test_full_graph_terminates_when_manager_keeps_looping_after_review(
+    monkeypatch, stubborn_choice
+):
+    monkeypatch.setattr(config, "MAX_REVISIONS", 3)
+    executed = []
+
+    def stub_manager(state):
+        executed.append("manager")
+        if not state["research"]:
+            next_agent = "researcher"
+        elif not state["article"]:
+            next_agent = "writer"
+        elif state["last_agent"] == "reviewer":
+            next_agent = stubborn_choice
+        else:
+            next_agent = "reviewer"
+        return {"manager_decision": _decision(next_agent)}
+
+    def stub_researcher(state):
+        executed.append("researcher")
+        return {"research": "Fact: one", "last_agent": "researcher"}
+
+    def stub_writer(state):
+        executed.append("writer")
+        return {"article": "draft", "last_agent": "writer"}
+
+    def stub_reviewer(state):
+        executed.append("reviewer")
+        return {"quality": "good", "feedback": "Great", "last_agent": "reviewer"}
+
+    def stub_editor(state):
+        executed.append("editor")
+        return {"article": "revised", "revision_counter": state["revision_counter"] + 1, "last_agent": "editor"}
+
+    monkeypatch.setattr(graph_module, "manager", stub_manager)
+    monkeypatch.setattr(graph_module, "researcher", stub_researcher)
+    monkeypatch.setattr(graph_module, "writer", stub_writer)
+    monkeypatch.setattr(graph_module, "reviewer", stub_reviewer)
+    monkeypatch.setattr(graph_module, "editor", stub_editor)
+
+    compiled = graph_module.build_graph()
+    result = compiled.invoke(
+        initial_state("Topic"), config={"recursion_limit": recursion_limit()}
+    )
+    assert executed == ["manager", "researcher", "manager", "writer", "manager", "reviewer", "manager"]
+    assert result["quality"] == "good"
+    assert result["article"] == "draft"
+
+
 def test_full_graph_happy_path_with_stubbed_agents(monkeypatch):
     calls = []
     decisions = iter(

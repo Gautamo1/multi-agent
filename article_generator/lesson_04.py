@@ -8,6 +8,8 @@ Usage (from the repository root)::
 
 from __future__ import annotations
 
+from langgraph.errors import GraphRecursionError
+
 from . import config
 from .graph import graph, initial_state, recursion_limit
 
@@ -27,10 +29,19 @@ def main(input_fn=input, print_fn=print) -> dict | None:
 
     state = initial_state(topic)
 
-    result = graph.invoke(
-        state,
-        config={"recursion_limit": recursion_limit()},
-    )
+    try:
+        result = graph.invoke(
+            state,
+            config={"recursion_limit": recursion_limit()},
+        )
+    except GraphRecursionError:
+        # Defensive: the router is bounded, but never dump a raw traceback if
+        # a custom/overridden graph still exceeds its recursion limit.
+        print_fn(
+            "Error: the workflow stopped early after reaching its step limit. "
+            "Check the workflow routing or try again with a larger MAX_REVISIONS."
+        )
+        return None
 
     print_fn("-" * 50)
     print_fn("\n=== Results ===\n")

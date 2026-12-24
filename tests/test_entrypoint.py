@@ -58,6 +58,21 @@ def test_lesson_04_empty_topic_does_not_run_graph(monkeypatch):
     assert any("Topic cannot be empty" in str(line) for line in printed)
 
 
+def test_lesson_04_main_handles_graph_recursion_error_without_traceback(monkeypatch):
+    from langgraph.errors import GraphRecursionError
+
+    class RecursingGraph:
+        def invoke(self, *a, **k):
+            raise GraphRecursionError("Recursion limit of 22 reached")
+
+    monkeypatch.setattr(lesson_04, "graph", RecursingGraph())
+    printed = []
+    assert lesson_04.main(input_fn=lambda prompt: "topic", print_fn=printed.append) is None
+    joined = "\n".join(str(item) for item in printed)
+    assert "step limit" in joined
+    assert "Recursion limit" not in joined
+
+
 def test_recursion_limit_is_positive_and_dynamic(monkeypatch):
     monkeypatch.setattr(config, "MAX_REVISIONS", 3)
     assert recursion_limit() == 22
