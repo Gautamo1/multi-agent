@@ -1,16 +1,14 @@
 # Article Generator — Multi-Agent System
 
-A multi-agent editorial workflow built with **LangGraph**, **LangChain** and **Ollama**: a manager routes work between a researcher (Serper web search + page fetching), a writer, a strict reviewer and an editor until the article is approved or the revision cap is reached.
+A multi-agent editorial workflow built with **LangGraph**, **LangChain** and **Ollama**: a manager routes work between a researcher (Serper web search and page fetching), a writer, a strict reviewer and an editor until the article is approved or the revision cap is reached.
 
-> New in Phase 2: valid local Ollama configuration, enforced `MAX_REVISIONS`, reviewer return edge, package-relative imports, tolerant tools with timeouts, 68 mocked unit tests and CI. See the [root README](../README.md) for the quick start and verification status. A live Ollama/Serper run was **not** verified in the remediation environment.
+See the [root README](../README.md) for the quick start, architecture overview, configuration and full testing notes.
 
----
-
-## Project structure
+## Package structure
 
 ```text
 article_generator/
-├── __init__.py        # Exports graph + State (importable from repo root)
+├── __init__.py        # Exports graph + State
 ├── __main__.py        # `python -m article_generator`
 ├── config.py          # Env-driven ChatOllama / structured LLMs / constants
 ├── models.py          # Pydantic models (ManagerDecision, Review, ResearchResult) + State
@@ -29,8 +27,6 @@ article_generator/
 
 Tests live in `../tests/`; the optional streaming experiment is in `../examples/experiment.py`.
 
----
-
 ## How the workflow works
 
 ```text
@@ -45,39 +41,37 @@ MANAGER ──▶ researcher ──┐
    └─────────────────────┘   (every worker returns to manager)
 ```
 
-1. **researcher** gathers sources with `search_web`/`fetch_page`, then extracts structured facts (fact, source, URL).
-2. **writer** drafts the article from the research.
-3. **reviewer** evaluates quality and returns `Review(quality, feedback)`; quality is `"good"` or `"poor"`.
-4. If quality is `"poor"`, the **manager** routes to **editor**, which revises using the feedback and increments `revision_counter`.
-5. After every editor pass the reviewer runs next (enforced by the router), regardless of what the model asked for.
-6. The run ends when quality is `"good"`, the manager chooses `"finish"`, or `revision_counter >= MAX_REVISIONS` after a final review.
+1. **manager** chooses the next role using a structured `ManagerDecision(next_agent, reason)`.
+2. **researcher** gathers sources with `search_web`/`fetch_page`, then extracts structured facts (fact, source, URL).
+3. **writer** drafts the article from the research.
+4. **reviewer** evaluates quality and returns `Review(quality, feedback)`; quality is `"good"` or `"poor"`.
+5. If quality is `"poor"`, the **manager** routes to **editor**, which revises using the feedback and increments `revision_counter`.
+6. After every editor pass the reviewer runs next (enforced by the router), regardless of what the model asked for.
+7. The run ends when quality is `"good"`, the manager chooses `"finish"`, or `revision_counter >= MAX_REVISIONS` after a final review.
 
 ### Routing safeguards (`graph.py`)
 
-- `last_agent == "editor"` → always `"reviewer"` (if an article exists), so the editor can never run twice in a row and each revision is evaluated, even the last allowed one.
-- `revision_counter >= config.MAX_REVISIONS` → `END` (checked after the final review; the constant is read at call time).
+- `last_agent == "editor"` → always `"reviewer"` (if an article exists), so the editor cannot run twice in a row and each revision is evaluated, even the last allowed one.
+- `revision_counter >= config.MAX_REVISIONS` → `END`, checked after the final review; the value is read from config at call time.
 - `manager_decision is None` or `next_agent == "finish"` or unknown → `END`.
-- Missing inputs are rejected: editor needs poor quality + feedback + article; reviewer/writer need article/research respectively; writer does not overwrite an existing article (routed to reviewer); researcher is skipped if research exists.
-- LangGraph recursion limit: `4 * MAX_REVISIONS + 10` (set in `lesson_04.main`).
-
----
+- Repeated reviewer, writer or researcher loops after a review are ended instead of cycling to the recursion limit.
+- Missing inputs are rejected: editor needs a poor review plus feedback and an article; reviewer and writer need their respective inputs; writer does not overwrite an existing article; researcher is skipped when research already exists.
+- LangGraph recursion limit: `4 * MAX_REVISIONS + 10` (set in `lesson_04.main`), with `GraphRecursionError` caught and reported as a step limit.
 
 ## Configuration
 
 Settings come from environment variables (`.env` is optional and gitignored):
 
 | Variable | Default | Notes |
-|---|---|---|
-| `OLLAMA_MODEL` | `qwen3:8b` | Must be a local Ollama model name (pull with `ollama pull qwen3:8b`). Passing an `http(s)://` URL raises `ValueError`. |
-| `OLLAMA_BASE_URL` | Ollama local default | Optional remote Ollama server URL. |
-| `MAX_REVISIONS` | `3` | Positive integer; invalid values fall back to 3. |
-| `SERPER_API_KEY` | – | Required for `search_web`; missing key produces `"Error: SERPER_API_KEY is not configured."` |
+| --- | --- | --- |
+| `OLLAMA_MODEL` | `qwen3:8b` | Must be a local Ollama model name (pull with `ollama pull qwen3:8b`). An `http(s)://` URL raises `ValueError`. |
+| `OLLAMA_BASE_URL` | Ollama local default | Optional remote Ollama server URL |
+| `MAX_REVISIONS` | `3` | Positive integer; invalid values fall back to 3; read at import time |
+| `SERPER_API_KEY` | — | Required for `search_web`; a missing key produces an error string returned to the agent |
 
-Constants in `config.py`: `MAX_SEARCH_RESULTS = 5` (top organic results) and `MAX_RESEARCH_WORDS = 12000` (character cap applied to fetched page text). The manager prompt contains `{max_revisions}`, filled from `config.MAX_REVISIONS` each call.
+Constants in `config.py`: `MAX_SEARCH_RESULTS = 5` (top organic results) and `MAX_RESEARCH_WORDS = 12000` (character cap applied to fetched page text). The manager prompt contains `{max_revisions}`, filled from `config.MAX_REVISIONS` on each call.
 
----
-
-## Running the project
+## Running
 
 From the repository root:
 
@@ -92,43 +86,24 @@ python -m article_generator
 python -m article_generator.lesson_04
 ```
 
-The program asks for a topic, runs the graph and prints:
-
-```text
-=== Results ===
-
-Model: qwen3:8b
-Final Quality: good
-Total Revisions: 0
-
-=== Article ===
-...
-```
-
-(The old instructions `pip install -r ../requirement.txt` and `cd article_generator && python lesson_04.py` are obsolete: imports are now package-relative, `requirement.txt` was converted to UTF-8 `requirements.txt`, and the duplicate root lesson scripts were removed.)
-
----
+The program asks for a topic, runs the graph and prints the model, final quality, revision count and article under an `=== Results ===` heading.
 
 ## State and data models
 
 `State` (`TypedDict`): `topic`, `research`, `article`, `quality`, `feedback`, `revision_counter`, `manager_decision`, `last_agent`. `graph.initial_state(topic)` returns all keys initialized.
 
 | Model | Fields |
-|---|---|
+| --- | --- |
 | `ManagerDecision` | `next_agent`: `researcher` \| `writer` \| `reviewer` \| `editor` \| `finish`; `reason: str` |
 | `Review` | `quality`: `good` \| `poor`; `feedback: str` |
 | `ResearchFact` | `fact: str`, `source: str`, `url: str` |
 | `ResearchResult` | `facts: list[ResearchFact]` |
 
----
-
 ## Tools
 
-- **`search_web(query)`** — `POST https://google.serper.dev/search` with `X-API-KEY`, 10 s timeout, returns up to `MAX_SEARCH_RESULTS` formatted result blocks. Request/network/JSON failures return a short `"Error: ..."` string; the key and raw exception text are not echoed.
-- **`fetch_page(url)`** — only `http`/`https` URLs; `GET` with a 10 s timeout and a browser-like User-Agent; removes `script`/`style`/`nav`/`footer`; collapses whitespace; truncates to `MAX_RESEARCH_WORDS` characters; errors return `"Error fetching page: <Type>"`.
-- These tools are research aids for local use; `fetch_page` has no SSRF allowlist/private-IP blocking. Do not expose it to untrusted callers.
-
----
+- **`search_web(query)`** — posts to `https://google.serper.dev/search` with `X-API-KEY`, a 10-second timeout, and returns up to `MAX_SEARCH_RESULTS` formatted result blocks. Request, network, JSON and malformed-payload failures return a short error string; the key and raw exception text are not echoed.
+- **`fetch_page(url)`** — accepts only `http`/`https` URLs without embedded credentials, control characters or invalid ports. Hosts must be IP literals or resolve exclusively to public addresses; redirects are followed manually (max 3) and re-validated on every hop; responses are streamed up to 2 MiB with a 10-second overall deadline and closed on every path; `script`/`style`/`nav`/`footer` elements are removed, whitespace is collapsed and text is truncated to `MAX_RESEARCH_WORDS` characters.
+- The page fetcher has no retries or egress proxy, and DNS is resolved just before each request, so rebinding between validation and connect remains a residual risk. Prompt injection from fetched page text is not mitigated. Do not expose these tools to untrusted callers.
 
 ## Prompt templates
 
@@ -141,15 +116,11 @@ All prompts live in `prompts.py`:
 - `EDITOR_SYSTEM_PROMPT` (uses `{feedback}`)
 - `RESEARCH_PARSER_PROMPT`
 
-Edit these to tune research quality, article structure, review strictness or revision behavior.
-
----
+Edit these to tune research quality, article structure, review strictness or revision behaviour.
 
 ## Logging
 
-`logging_utils.py` provides `log_agent(name)`, `log_manager_decision(decision)` and `log_tool_usage(tool_call)`; all agents use them for consistent console output.
-
----
+`logging_utils.py` provides `log_agent(name)`, `log_manager_decision(decision)` and `log_tool_usage(tool_call)`; the agents use them for consistent console output.
 
 ## Testing
 
@@ -158,21 +129,22 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest
 ```
 
-Result at Phase 2: **68 passed** on Python 3.12.14 without Ollama or network access. Tests cover config/env validation, graph routing and full stubbed runs (including revision caps), each agent node with fake LLMs, the tools with mocked HTTP responses, and the entry point/packaging hygiene. CI: `.github/workflows/ci.yml` (not yet executed on GitHub).
-
----
+The root README lists the per-file coverage. In the recorded local run on Python 3.12 (Windows, pinned requirements) the suite reported **111 passed** without Ollama, network or DNS access; the LLM, HTTP, DNS and Serper boundaries are replaced by fakes.
 
 ## Adding a new agent
 
 1. Create `agents/your_agent.py` with `def your_agent(state: State) -> dict:` returning the state keys it updates.
 2. Register it in `graph.py` (`add_node`), add a return edge to `"manager"`, extend `VALID_NEXT_AGENTS` and the conditional edge mapping.
-3. Add the new name to `ManagerDecision.next_agent` in `models.py` and update `MANAGER_SYSTEM_PROMPT`, plus routing guards/tests.
+3. Add the new name to `ManagerDecision.next_agent` in `models.py`, update `MANAGER_SYSTEM_PROMPT`, and add routing guards and tests.
 
----
+## Limitations
 
-## Not verified / limitations
+- Live Ollama structured-output calls and live Serper/page fetching are not exercised by the test suite; those boundaries are faked.
+- End-to-end article quality and how reliably a given model follows the manager prompt are unmeasured; the deterministic router enforces the hard rules.
+- No persistence, resume, parallel agents, web UI or tool caching.
+- `MAX_REVISIONS` is read when the package is imported.
+- `python examples/experiment.py` needs `pip install langchain-experimental` and a live Ollama server; it is not covered by the tests.
 
-- Live Ollama structured-output calls and live Serper/wikipedia/page fetches were not run (no Ollama server or keys in the remediation environment); tests use fakes.
-- End-to-end article quality and how reliably a model follows the manager prompt is unmeasured; the deterministic router enforces the hard rules.
-- No persistence, no parallel agents, no Streamlit UI in this repository, no retry/caching in tools, no license file.
-- `python examples/experiment.py` needs `pip install langchain-experimental` and a live Ollama server; untested in Phase 2.
+## License
+
+MIT — see [`../LICENSE`](../LICENSE).
